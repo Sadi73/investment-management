@@ -36,3 +36,10 @@ export async function requireUser() {
 export async function destroySession() {
   (await cookies()).delete(SESSION_COOKIE);
 }
+
+/** For admin-only pages and server actions. Members are sent to the dashboard. */
+export async function requireAdmin() {
+  const user = await requireUser();
+  if (user.role !== "admin") redirect("/");
+  return user;
+}
