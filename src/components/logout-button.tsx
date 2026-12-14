@@ -3,7 +3,7 @@
 import { Loader2, LogOut } from "lucide-react";
 import { useFormStatus } from "react-dom";
 import { Button } from "@/components/ui/button";
-import { logout } from "@/lib/actions/logout";
+import { logout } from "@/actions/auth";
 
 function SubmitButton() {
   const { pending } = useFormStatus();
