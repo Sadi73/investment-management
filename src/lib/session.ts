@@ -43,3 +43,10 @@ export async function requireAdmin() {
   if (user.role !== "admin") redirect("/");
   return user;
 }
+
+/** For member-only pages. The admin is sent to the admin batch list. */
+export async function requireMember() {
+  const user = await requireUser();
+  if (user.role === "admin") redirect("/batches");
+  return user;
+}

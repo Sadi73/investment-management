@@ -17,7 +17,7 @@ export function SidebarLayout({ user, children }: Props) {
   const isAdmin = user.role === "admin";
   const links = [
     { href: "/", label: "Dashboard", icon: LayoutDashboard },
-    { href: "/batches", label: isAdmin ? "Batches" : "My Batches", icon: Layers },
+    isAdmin ? { href: "/batches", label: "Batches", icon: Layers } : { href: "/my-batches", label: "My Batches", icon: Layers },
     ...(isAdmin ? [{ href: "/members", label: "Members", icon: Users }] : []),
   ];
   const hideWhenCollapsed = collapsed ? "md:sr-only" : "";
