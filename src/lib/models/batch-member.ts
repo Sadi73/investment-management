@@ -4,7 +4,7 @@ const batchMemberSchema = new Schema(
   {
     batch: { type: Schema.Types.ObjectId, ref: "Batch", required: true },
     user: { type: Schema.Types.ObjectId, ref: "User", required: true },
-    units: { type: Number, default: 1, min: 1 }, // share of the batch; one person can hold several units
+    units: { type: Number, default: 1, min: 0 }, // share of the batch; one person can hold several units
   },
   { timestamps: true },
 );

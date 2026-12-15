@@ -9,17 +9,17 @@ import { Label } from "@/components/ui/label";
 import { formatMoney } from "@/lib/utils";
 import { updateMemberUnits } from "@/actions/batches";
 
-type Props = { batchId: string; userId: string; name: string; units: number; unitAmount: number; contributed: number };
+type Props = { batchId: string; userId: string; name: string; units: number; unitAmount: number; paid: number };
 
 /** Admin: change how many units a fund member holds. Shows the effect and needs an explicit Save. */
-export function UnitsDialog({ batchId, userId, name, units, unitAmount, contributed }: Props) {
+export function UnitsDialog({ batchId, userId, name, units, unitAmount, paid }: Props) {
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState(String(units));
   const [error, setError] = useState("");
   const [isPending, startTransition] = useTransition();
 
   const next = Number(value);
-  const valid = Number.isInteger(next) && next >= 1 && next <= 1000;
+  const valid = Number.isInteger(next) && next >= 0 && next <= 1000;
   const totalDue = valid ? next * unitAmount : 0;
 
   const onOpenChange = (isOpen: boolean) => {
@@ -58,14 +58,14 @@ export function UnitsDialog({ batchId, userId, name, units, unitAmount, contribu
 
             <div className="space-y-1.5">
               <Label htmlFor="units">Number of units (now {units})</Label>
-              <Input id="units" type="number" min={1} step={1} value={value} onChange={(e) => setValue(e.target.value)} className="h-10 bg-card px-3 shadow-xs" />
+              <Input id="units" type="number" min={0} step={1} value={value} onChange={(e) => setValue(e.target.value)} className="h-10 bg-card px-3 shadow-xs" />
             </div>
 
             {valid && (
               <dl className="space-y-1 rounded-lg bg-muted p-3 text-sm">
                 <div className="flex justify-between"><dt>Total to pay</dt><dd>{formatMoney(totalDue)}</dd></div>
-                <div className="flex justify-between"><dt>Already paid</dt><dd>{formatMoney(contributed)}</dd></div>
-                <div className="flex justify-between font-medium"><dt>Still due</dt><dd>{formatMoney(Math.max(0, totalDue - contributed))}</dd></div>
+                <div className="flex justify-between"><dt>Held (paid minus withdrawn)</dt><dd>{formatMoney(paid)}</dd></div>
+                <div className="flex justify-between font-medium"><dt>Still due</dt><dd>{formatMoney(Math.max(0, totalDue - paid))}</dd></div>
               </dl>
             )}
 

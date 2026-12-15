@@ -5,6 +5,7 @@ import { Batch } from "./models/batch";
 import { BatchMember } from "./models/batch-member";
 import { Contribution } from "./models/contribution";
 import { User } from "./models/user";
+import { Withdrawal } from "./models/withdrawal";
 
 const date = (value: Date) => value.toISOString().slice(0, 10);
 const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
@@ -63,23 +64,32 @@ type BatchDoc = {
   startDate: Date;
 };
 
-const toBatchInfo = (batch: BatchDoc, memberships: { units: number }[], contributions: { amount: number }[]) => ({
-  id: String(batch._id),
-  name: batch.name,
-  type: batch.type,
-  status: batch.status,
-  unitAmount: batch.unitAmount ?? null,
-  startDate: date(batch.startDate),
-  totalUnits: sum(memberships.map((m) => m.units)),
-  totalCollected: sum(contributions.map((c) => c.amount)),
-});
+type Entry = { _id: Types.ObjectId; amount: number; date: Date; note?: string | null };
 
-const toDeposit = (c: { _id: Types.ObjectId; amount: number; date: Date; note?: string | null }) => ({
-  id: String(c._id),
-  amount: c.amount,
-  date: date(c.date),
-  note: c.note ?? "",
-});
+const toBatchInfo = (
+  batch: BatchDoc,
+  memberships: { units: number }[],
+  contributions: { amount: number }[],
+  withdrawals: { amount: number }[],
+) => {
+  const totalCollected = sum(contributions.map((c) => c.amount));
+  const totalWithdrawn = sum(withdrawals.map((w) => w.amount));
+  return {
+    id: String(batch._id),
+    name: batch.name,
+    type: batch.type,
+    status: batch.status,
+    unitAmount: batch.unitAmount ?? null,
+    startDate: date(batch.startDate),
+    totalUnits: sum(memberships.map((m) => m.units)),
+    totalCollected,
+    totalWithdrawn,
+    cash: money(totalCollected - totalWithdrawn),
+  };
+};
+
+/** One deposit or withdrawal row. */
+const toEntry = (e: Entry) => ({ id: String(e._id), amount: e.amount, date: date(e.date), note: e.note ?? "" });
 
 async function findBatch(batchId: string) {
   if (!isValidObjectId(batchId)) return null;
@@ -87,68 +97,98 @@ async function findBatch(batchId: string) {
   return Batch.findById(batchId).lean();
 }
 
-const findContributions = (batchId: string) => Contribution.find({ batch: batchId }).sort({ date: -1, createdAt: -1 });
+const newestFirst = { date: -1, createdAt: -1 } as const;
 
 /** populate() gives null when the user record no longer exists. */
 type Person = { user: { _id: Types.ObjectId; name: string } | null };
 
-/** Admin: the whole batch with every member and deposit. */
+const withPerson = <T extends Entry & Person>(e: T) => ({
+  ...toEntry(e),
+  userId: String(e.user?._id),
+  name: e.user?.name ?? "Unknown",
+});
+
+/** Admin: the whole batch with every member, deposit and withdrawal. */
 export async function getBatch(batchId: string) {
   const batch = await findBatch(batchId);
   if (!batch) return null;
 
-  const [memberships, contributions] = await Promise.all([
+  const [memberships, contributions, withdrawals] = await Promise.all([
     BatchMember.find({ batch: batchId }).populate<Person>("user", "name").lean(),
-    findContributions(batchId).populate<Person>("user", "name").lean(),
+    Contribution.find({ batch: batchId }).sort(newestFirst).populate<Person>("user", "name").lean(),
+    Withdrawal.find({ batch: batchId }).sort(newestFirst).populate<Person>("user", "name").lean(),
   ]);
 
-  const deposits = contributions.map((c) => ({
-    ...toDeposit(c),
-    userId: String(c.user?._id),
-    name: c.user?.name ?? "Unknown",
-  }));
+  const deposits = contributions.map(withPerson);
+  const payouts = withdrawals.map(withPerson);
+  const totalOf = (rows: { userId: string; amount: number }[], userId: string) =>
+    sum(rows.filter((r) => r.userId === userId).map((r) => r.amount));
+
   const members = memberships
     .map((m) => {
       const userId = String(m.user?._id);
-      const contributed = sum(deposits.filter((d) => d.userId === userId).map((d) => d.amount));
+      const contributed = totalOf(deposits, userId);
+      const withdrawn = totalOf(payouts, userId);
+      const held = money(contributed - withdrawn); // what the member currently has in the batch
       // Fund: each unit has a price, so we know what the member owes. Individual: any amount, nothing is "due".
       const toPay = batch.unitAmount ? money(m.units * batch.unitAmount) : null;
-      const due = toPay === null ? null : Math.max(0, money(toPay - contributed));
+      const due = toPay === null ? null : Math.max(0, money(toPay - held));
       const payment: "paid" | "partial" | "unpaid" | null =
-        toPay === null ? null : due === 0 ? "paid" : contributed > 0 ? "partial" : "unpaid";
-      return { userId, name: m.user?.name ?? "Unknown", units: m.units, contributed, toPay, due, payment };
+        toPay === null || m.units === 0 ? null : due === 0 ? "paid" : held > 0 ? "partial" : "unpaid";
+      return { userId, name: m.user?.name ?? "Unknown", units: m.units, contributed, withdrawn, held, toPay, due, payment };
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 
   const isFund = batch.unitAmount != null;
   return {
-    ...toBatchInfo(batch, memberships, contributions),
+    ...toBatchInfo(batch, memberships, contributions, withdrawals),
     totalToPay: isFund ? sum(members.map((m) => m.toPay ?? 0)) : null,
     totalDue: isFund ? sum(members.map((m) => m.due ?? 0)) : null,
     members,
     deposits,
+    withdrawals: payouts,
   };
 }
 
-/** Member: batch totals plus their own units and deposits. Null when they are not in the batch. */
+/** Member: batch totals plus their own units, deposits and withdrawals. Null when they are not in the batch. */
 export async function getMemberBatch(batchId: string, userId: string) {
   const batch = await findBatch(batchId);
   if (!batch) return null;
 
-  const [memberships, contributions] = await Promise.all([
+  const [memberships, contributions, withdrawals] = await Promise.all([
     BatchMember.find({ batch: batchId }).lean(),
-    findContributions(batchId).lean(),
+    Contribution.find({ batch: batchId }).sort(newestFirst).lean(),
+    Withdrawal.find({ batch: batchId }).sort(newestFirst).lean(),
   ]);
   const membership = memberships.find((m) => String(m.user) === userId);
   if (!membership) return null;
 
-  const deposits = contributions.filter((c) => String(c.user) === userId).map(toDeposit);
+  const mine = <T extends { user: Types.ObjectId }>(rows: T[]) => rows.filter((r) => String(r.user) === userId);
+  const deposits = mine(contributions).map(toEntry);
+  const payouts = mine(withdrawals).map(toEntry);
+  const contributed = sum(deposits.map((d) => d.amount));
+  const withdrawn = sum(payouts.map((w) => w.amount));
+
   return {
-    ...toBatchInfo(batch, memberships, contributions),
+    ...toBatchInfo(batch, memberships, contributions, withdrawals),
     units: membership.units,
-    contributed: sum(deposits.map((d) => d.amount)),
+    contributed,
+    withdrawn,
+    balance: money(contributed - withdrawn),
     deposits,
+    withdrawals: payouts,
   };
+}
+
+/** Money in the batch's hands: all deposits minus all withdrawals. */
+export async function cashBalance(batchId: string) {
+  const match = { $match: { batch: new Types.ObjectId(batchId) } };
+  const group = { $group: { _id: null, total: { $sum: "$amount" } } };
+  const [deposited, withdrawn] = await Promise.all([
+    Contribution.aggregate<{ total: number }>([match, group]),
+    Withdrawal.aggregate<{ total: number }>([match, group]),
+  ]);
+  return money((deposited[0]?.total ?? 0) - (withdrawn[0]?.total ?? 0));
 }
 
 /** Active members who can still be added to the batch. */

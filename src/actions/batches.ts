@@ -2,11 +2,13 @@
 
 import { isValidObjectId, type Types } from "mongoose";
 import { revalidatePath } from "next/cache";
+import { cashBalance } from "@/lib/batches";
 import { connectDB } from "@/lib/db";
 import { Batch } from "@/lib/models/batch";
 import { BatchMember } from "@/lib/models/batch-member";
 import { Contribution } from "@/lib/models/contribution";
 import { User } from "@/lib/models/user";
+import { Withdrawal } from "@/lib/models/withdrawal";
 import { requireAdmin } from "@/lib/session";
 import { formatMoney } from "@/lib/utils";
 import {
@@ -16,6 +18,7 @@ import {
   type BatchInput,
   type BatchMemberInput,
   type ContributionInput,
+  type WithdrawalInput,
 } from "@/lib/validations/batch";
 
 type Result = { error: string } | { ok: true };
@@ -66,9 +69,20 @@ export async function addBatchMember(batchId: string, input: BatchMemberInput): 
   return { ok: true };
 }
 
+/** What a member currently holds in a batch (deposits minus withdrawals), in cents. */
+async function heldCents(batchId: string, userId: string) {
+  const filter = { batch: batchId, user: userId };
+  const [deposits, payouts] = await Promise.all([
+    Contribution.find(filter).select("amount").lean(),
+    Withdrawal.find(filter).select("amount").lean(),
+  ]);
+  const total = (rows: { amount: number }[]) => rows.reduce((sum, row) => sum + toCents(row.amount), 0);
+  return total(deposits) - total(payouts);
+}
+
 export async function updateMemberUnits(batchId: string, userId: string, units: number): Promise<Result> {
   await requireAdmin();
-  if (!isValidObjectId(batchId) || !isValidObjectId(userId) || !Number.isInteger(units) || units < 1 || units > 1000) {
+  if (!isValidObjectId(batchId) || !isValidObjectId(userId) || !Number.isInteger(units) || units < 0 || units > 1000) {
     return { error: "Invalid request" };
   }
   await connectDB();
@@ -76,18 +90,52 @@ export async function updateMemberUnits(batchId: string, userId: string, units: 
   if (!batch || batch.status === "closed") return { error: "Batch not found or closed" };
   if (batch.type === "individual") return { error: "An individual batch has exactly 1 unit" };
 
-  // Fewer units must still cover what the member has already paid.
-  const paid = await Contribution.find({ batch: batchId, user: userId }).select("amount").lean();
-  const paidCents = toCents(paid.reduce((sum, c) => sum + c.amount, 0));
-  if (batch.unitAmount && units * toCents(batch.unitAmount) < paidCents) {
-    return { error: `This member has already paid ${formatMoney(paidCents / 100)}, which needs more units` };
+  // Fewer units must still cover what the member holds in the batch.
+  const held = await heldCents(batchId, userId);
+  if (batch.unitAmount && units * toCents(batch.unitAmount) < held) {
+    return { error: `This member holds ${formatMoney(held / 100)} in this batch, which needs more units` };
   }
 
-  await BatchMember.updateOne({ batch: batchId, user: userId }, { units });
+  const result = await BatchMember.updateOne({ batch: batchId, user: userId }, { units });
+  if (result.matchedCount === 0) return { error: "That person is not in this batch" };
   revalidatePath(`/batches/${batchId}`);
   return { ok: true };
 }
 
+type Entry = { batch: string; user: string; amount: number; date: Date; note: string; recordedBy: string };
+
+/** Checks shared by deposits and withdrawals: admin, valid input, open batch, person is in the batch. */
+type BatchRef = { _id: Types.ObjectId; type: string; unitAmount?: number | null };
+
+async function prepareEntry(batchId: string, input: ContributionInput): Promise<{ error: string } | { batch: BatchRef; entry: Entry }> {
+  const admin = await requireAdmin();
+  const parsed = contributionSchema.safeParse(input);
+  if (!isValidObjectId(batchId) || !parsed.success || !isValidObjectId(parsed.data.userId)) {
+    return { error: parsed.success ? "Invalid request" : parsed.error.issues[0].message };
+  }
+  const { userId, amount, date, note } = parsed.data;
+
+  await connectDB();
+  const batch = await Batch.findById(batchId).lean();
+  if (!batch) return { error: "Batch not found" };
+  if (batch.status === "closed") return { error: "This batch is closed" };
+  if (!(await BatchMember.exists({ batch: batchId, user: userId }))) return { error: "That person is not in this batch" };
+
+  const entry: Entry = {
+    batch: batchId,
+    user: userId,
+    amount: Math.round(amount * 100) / 100,
+    date: toDate(date),
+    note: note ?? "",
+    recordedBy: admin.id,
+  };
+  return { batch, entry };
+}
+
+function refresh(batchId: string) {
+  revalidatePath(`/batches/${batchId}`);
+  revalidatePath("/batches");
+}
 
 /**
  * Fund rule: a member pays in whole units, and never more than units × unit price in total.
@@ -104,41 +152,25 @@ async function checkFundDeposit(
   if (toCents(amount) % unitCents !== 0) return `A deposit must be a multiple of ${formatMoney(batch.unitAmount)} (one unit)`;
 
   const membership = await BatchMember.findOne({ batch: batch._id, user: userId }).lean();
-  const paid = await Contribution.find({ batch: batch._id, user: userId }).select("amount").lean();
-  const dueCents = (membership?.units ?? 0) * unitCents - toCents(paid.reduce((sum, c) => sum + c.amount, 0));
+  const units = membership?.units ?? 0;
+  if (units === 0) return "This member has no units. Add a unit first.";
 
-  if (dueCents <= 0) return `This member has already paid for all ${membership?.units} unit(s). Add another unit first.`;
+  const dueCents = units * unitCents - (await heldCents(String(batch._id), userId));
+  if (dueCents <= 0) return `This member has already paid for all ${units} unit(s). Add another unit first.`;
   if (toCents(amount) > dueCents) return `Only ${formatMoney(dueCents / 100)} is still due from this member`;
   return null;
 }
 
 export async function recordContribution(batchId: string, input: ContributionInput): Promise<Result> {
-  const admin = await requireAdmin();
-  const parsed = contributionSchema.safeParse(input);
-  if (!isValidObjectId(batchId) || !parsed.success || !isValidObjectId(parsed.data.userId)) {
-    return { error: parsed.success ? "Invalid request" : parsed.error.issues[0].message };
-  }
-  const { userId, amount, date, note } = parsed.data;
+  const prepared = await prepareEntry(batchId, input);
+  if ("error" in prepared) return { error: prepared.error };
+  const { batch, entry } = prepared;
 
-  await connectDB();
-  const batch = await Batch.findById(batchId).lean();
-  if (!batch) return { error: "Batch not found" };
-  if (batch.status === "closed") return { error: "This batch is closed" };
-  if (!(await BatchMember.exists({ batch: batchId, user: userId }))) return { error: "That person is not in this batch" };
-
-  const problem = await checkFundDeposit(batch, userId, amount);
+  const problem = await checkFundDeposit(batch, entry.user, entry.amount);
   if (problem) return { error: problem };
 
-  await Contribution.create({
-    batch: batchId,
-    user: userId,
-    amount: Math.round(amount * 100) / 100,
-    date: toDate(date),
-    note: note ?? "",
-    recordedBy: admin.id,
-  });
-  revalidatePath(`/batches/${batchId}`);
-  revalidatePath("/batches");
+  await Contribution.create(entry);
+  refresh(batchId);
   return { ok: true };
 }
 
@@ -150,6 +182,61 @@ export async function deleteContribution(batchId: string, contributionId: string
   if (!batch || batch.status === "closed") return;
 
   await Contribution.deleteOne({ _id: contributionId, batch: batchId });
-  revalidatePath(`/batches/${batchId}`);
-  revalidatePath("/batches");
+  refresh(batchId);
+}
+
+/**
+ * Individual batch: any amount. Fund batch: whole units only, and the same number of units
+ * is taken away from the member. Profit is paid out when the batch is closed, not here.
+ */
+export async function recordWithdrawal(batchId: string, input: WithdrawalInput): Promise<Result> {
+  const prepared = await prepareEntry(batchId, input);
+  if ("error" in prepared) return { error: prepared.error };
+  const { batch, entry } = prepared;
+
+  // The batch can only pay out money it holds.
+  const cash = await cashBalance(batchId);
+  if (entry.amount > cash) return { error: `Only ${formatMoney(cash)} is available in this batch` };
+
+  let unitsTaken = 0;
+  if (batch.type === "fund" && batch.unitAmount) {
+    const unitCents = toCents(batch.unitAmount);
+    const cents = toCents(entry.amount);
+    if (cents % unitCents !== 0) return { error: `A withdrawal must be a multiple of ${formatMoney(batch.unitAmount)} (one unit)` };
+
+    const held = await heldCents(batchId, entry.user);
+    if (cents > held) return { error: `This member holds only ${formatMoney(held / 100)} in this batch` };
+
+    unitsTaken = cents / unitCents;
+    const taken = await BatchMember.updateOne(
+      { batch: batchId, user: entry.user, units: { $gte: unitsTaken } },
+      { $inc: { units: -unitsTaken } },
+    );
+    if (taken.modifiedCount === 0) return { error: `This member has fewer than ${unitsTaken} unit(s)` };
+  }
+
+  try {
+    await Withdrawal.create({ ...entry, units: unitsTaken });
+  } catch (error) {
+    // Give the units back so money and units stay in step.
+    if (unitsTaken) await BatchMember.updateOne({ batch: batchId, user: entry.user }, { $inc: { units: unitsTaken } });
+    throw error;
+  }
+  refresh(batchId);
+  return { ok: true };
+}
+
+/** Deleting a withdrawal gives back the units it took. */
+export async function deleteWithdrawal(batchId: string, withdrawalId: string) {
+  await requireAdmin();
+  if (!isValidObjectId(batchId) || !isValidObjectId(withdrawalId)) return;
+  await connectDB();
+  const batch = await Batch.findById(batchId).lean();
+  if (!batch || batch.status === "closed") return;
+
+  const removed = await Withdrawal.findOneAndDelete({ _id: withdrawalId, batch: batchId }).lean();
+  if (removed?.units) {
+    await BatchMember.updateOne({ batch: batchId, user: removed.user }, { $inc: { units: removed.units } });
+  }
+  refresh(batchId);
 }

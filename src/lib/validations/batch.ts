@@ -38,3 +38,7 @@ export const contributionSchema = z.object({
 export type BatchInput = z.infer<typeof batchSchema>;
 export type BatchMemberInput = z.infer<typeof batchMemberSchema>;
 export type ContributionInput = z.infer<typeof contributionSchema>;
+
+// A withdrawal has the same fields as a deposit: member, amount, date, note.
+export const withdrawalSchema = contributionSchema;
+export type WithdrawalInput = ContributionInput;
