@@ -65,7 +65,7 @@ export async function addBatchMember(batchId: string, input: BatchMemberInput): 
   if (await BatchMember.exists({ batch: batchId, user: userId })) return { error: "This member is already in the batch" };
 
   await BatchMember.create({ batch: batchId, user: userId, units });
-  revalidatePath(`/batches/${batchId}`);
+  revalidatePath("/batches/[id]", "layout");
   return { ok: true };
 }
 
@@ -98,7 +98,7 @@ export async function updateMemberUnits(batchId: string, userId: string, units: 
 
   const result = await BatchMember.updateOne({ batch: batchId, user: userId }, { units });
   if (result.matchedCount === 0) return { error: "That person is not in this batch" };
-  revalidatePath(`/batches/${batchId}`);
+  revalidatePath("/batches/[id]", "layout");
   return { ok: true };
 }
 
@@ -132,8 +132,8 @@ async function prepareEntry(batchId: string, input: ContributionInput): Promise<
   return { batch, entry };
 }
 
-function refresh(batchId: string) {
-  revalidatePath(`/batches/${batchId}`);
+function refresh() {
+  revalidatePath("/batches/[id]", "layout");
   revalidatePath("/batches");
 }
 
@@ -170,7 +170,7 @@ export async function recordContribution(batchId: string, input: ContributionInp
   if (problem) return { error: problem };
 
   await Contribution.create(entry);
-  refresh(batchId);
+  refresh();
   return { ok: true };
 }
 
@@ -182,7 +182,7 @@ export async function deleteContribution(batchId: string, contributionId: string
   if (!batch || batch.status === "closed") return;
 
   await Contribution.deleteOne({ _id: contributionId, batch: batchId });
-  refresh(batchId);
+  refresh();
 }
 
 /**
@@ -222,7 +222,7 @@ export async function recordWithdrawal(batchId: string, input: WithdrawalInput):
     if (unitsTaken) await BatchMember.updateOne({ batch: batchId, user: entry.user }, { $inc: { units: unitsTaken } });
     throw error;
   }
-  refresh(batchId);
+  refresh();
   return { ok: true };
 }
 
@@ -238,5 +238,5 @@ export async function deleteWithdrawal(batchId: string, withdrawalId: string) {
   if (removed?.units) {
     await BatchMember.updateOne({ batch: batchId, user: removed.user }, { $inc: { units: removed.units } });
   }
-  refresh(batchId);
+  refresh();
 }

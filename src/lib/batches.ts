@@ -1,5 +1,6 @@
 import "server-only";
 import { isValidObjectId, Types, type QueryFilter } from "mongoose";
+import { cache } from "react";
 import { connectDB } from "./db";
 import { Batch } from "./models/batch";
 import { BatchMember } from "./models/batch-member";
@@ -109,7 +110,7 @@ const withPerson = <T extends Entry & Person>(e: T) => ({
 });
 
 /** Admin: the whole batch with every member, deposit and withdrawal. */
-export async function getBatch(batchId: string) {
+export const getBatch = cache(async (batchId: string) => {
   const batch = await findBatch(batchId);
   if (!batch) return null;
 
@@ -148,7 +149,7 @@ export async function getBatch(batchId: string) {
     deposits,
     withdrawals: payouts,
   };
-}
+});
 
 /** Member: batch totals plus their own units, deposits and withdrawals. Null when they are not in the batch. */
 export async function getMemberBatch(batchId: string, userId: string) {

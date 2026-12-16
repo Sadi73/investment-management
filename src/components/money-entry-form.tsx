@@ -8,6 +8,7 @@ import { SelectField } from "@/components/select-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useCloseModal } from "@/components/modal";
 import { formatMoney } from "@/lib/utils";
 import { contributionSchema, type ContributionInput } from "@/lib/validations/batch";
 import { recordContribution, recordWithdrawal } from "@/actions/batches";
@@ -34,6 +35,7 @@ const TEXT = {
 /** One form for money in (deposit) and money out (withdrawal). */
 export function MoneyEntryForm({ kind, batchId, members, unitAmount }: Props) {
   const text = TEXT[kind];
+  const closeModal = useCloseModal();
   const [isPending, startTransition] = useTransition();
   const {
     register,
@@ -51,11 +53,8 @@ export function MoneyEntryForm({ kind, batchId, members, unitAmount }: Props) {
     startTransition(async () => {
       const result = await (kind === "deposit" ? recordContribution : recordWithdrawal)(batchId, values);
       if ("error" in result) return setError("root", { message: result.error });
-      // reset() with no values also clears the inputs; { amount: undefined } would leave the number on screen.
       reset();
-      // Keep the date for the next entry. In a fund the member's situation changed, so only an individual batch keeps the member.
-      setValue("date", values.date);
-      if (!unitAmount) setValue("userId", values.userId);
+      closeModal();
     });
   });
 
@@ -70,8 +69,7 @@ export function MoneyEntryForm({ kind, batchId, members, unitAmount }: Props) {
   };
 
   return (
-    <form onSubmit={onSubmit} noValidate className="space-y-3 rounded-xl border bg-card p-4">
-      <h2 className="font-semibold">{text.title}</h2>
+    <form onSubmit={onSubmit} noValidate className="space-y-3">
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1.5">
           <Label htmlFor={`${kind}-user`}>Member</Label>

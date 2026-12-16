@@ -79,7 +79,9 @@ export function SidebarLayout({ user, children }: Props) {
           </div>
           <LogoutButton />
         </header>
-        <main className="p-4 md:p-8">{children}</main>
+        <main className="p-4 md:p-8">
+          <div className="mx-auto w-full max-w-screen-2xl">{children}</div>
+        </main>
       </div>
     </div>
   );

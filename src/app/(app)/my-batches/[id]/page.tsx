@@ -14,7 +14,7 @@ export default async function MyBatchPage({ params }: { params: Promise<{ id: st
   if (!batch) notFound();
 
   return (
-    <div className="max-w-5xl space-y-6">
+    <div className="space-y-6">
       <BackLink href="/my-batches" label="Back to my batches" />
       <BatchHeader batch={batch} />
 

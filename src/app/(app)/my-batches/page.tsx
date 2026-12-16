@@ -7,7 +7,7 @@ export default async function MyBatchesPage() {
   const batches = await listMemberBatches(user.id);
 
   return (
-    <div className="max-w-5xl space-y-6">
+    <div className="space-y-6">
       <h1 className="text-2xl font-bold">My Batches</h1>
       <BatchTable batches={batches} basePath="/my-batches" />
     </div>

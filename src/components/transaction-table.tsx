@@ -9,18 +9,23 @@ type Props = {
   title: string;
   rows: Row[];
   emptyText: string;
+  /** Shown at the right of the title, e.g. an "add" button. */
+  action?: React.ReactNode;
   /** Admin only: delete one row by id. Leave out for a read-only table. */
   remove?: (id: string) => Promise<void>;
 };
 
 /** Deposits and withdrawals are listed the same way. `name` is shown only when rows carry one (admin view). */
-export function TransactionTable({ title, rows, emptyText, remove }: Props) {
+export function TransactionTable({ title, rows, emptyText, action, remove }: Props) {
   const showName = rows.some((r) => r.name);
   const columns = 3 + (showName ? 1 : 0) + (remove ? 1 : 0);
 
   return (
     <section className="space-y-2">
-      <h2 className="font-semibold">{title}</h2>
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="font-semibold">{title}</h2>
+        {action}
+      </div>
       <div className="rounded-xl border bg-card">
         <Table>
           <TableHeader>

@@ -8,7 +8,7 @@ export default async function BatchesPage() {
   const batches = await listAllBatches();
 
   return (
-    <div className="max-w-5xl space-y-6">
+    <div className="space-y-6">
       <div className="flex items-center justify-between gap-3">
         <h1 className="text-2xl font-bold">Batches</h1>
         <NewBatchDialog />
