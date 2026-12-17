@@ -4,19 +4,22 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
 
-const TABS = [
+export const ADMIN_TABS = [
   { href: "", label: "Overview" },
   { href: "/members", label: "Members" },
   { href: "/transactions", label: "Transactions" },
+  { href: "/trades", label: "Trades" },
 ];
 
-export function BatchTabs({ batchId }: { batchId: string }) {
+type Tab = { href: string; label: string };
+
+/** `base` is the batch's own path, e.g. /batches/123. A tab with href "" is the batch's first page. */
+export function BatchTabs({ base, tabs }: { base: string; tabs: Tab[] }) {
   const pathname = usePathname();
-  const base = `/batches/${batchId}`;
 
   return (
     <nav className="flex gap-1 overflow-x-auto border-b" aria-label="Batch sections">
-      {TABS.map((tab) => {
+      {tabs.map((tab) => {
         const href = base + tab.href;
         const active = tab.href === "" ? pathname === base : pathname.startsWith(href);
         return (

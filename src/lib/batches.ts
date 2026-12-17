@@ -5,13 +5,14 @@ import { connectDB } from "./db";
 import { Batch } from "./models/batch";
 import { BatchMember } from "./models/batch-member";
 import { Contribution } from "./models/contribution";
+import { Trade } from "./models/trade";
 import { User } from "./models/user";
+import { buildLots, cashEffect, round } from "./trades";
 import { Withdrawal } from "./models/withdrawal";
 
 const date = (value: Date) => value.toISOString().slice(0, 10);
 const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
-/** Rounds to 2 decimals so sums of taka amounts do not drift. */
-const money = (value: number) => Math.round(value * 100) / 100;
+const money = round;
 
 async function summarize(filter: QueryFilter<unknown>) {
   const batches = await Batch.find(filter).sort({ createdAt: -1 }).lean();
@@ -65,6 +66,8 @@ type BatchDoc = {
   startDate: Date;
 };
 
+type TradeRow = { type: "buy" | "sell"; stock: string; quantity: number; price: number; chargeType: "percent" | "fixed"; chargeValue: number };
+
 type Entry = { _id: Types.ObjectId; amount: number; date: Date; note?: string | null };
 
 const toBatchInfo = (
@@ -72,6 +75,7 @@ const toBatchInfo = (
   memberships: { units: number }[],
   contributions: { amount: number }[],
   withdrawals: { amount: number }[],
+  trades: TradeRow[],
 ) => {
   const totalCollected = sum(contributions.map((c) => c.amount));
   const totalWithdrawn = sum(withdrawals.map((w) => w.amount));
@@ -85,7 +89,7 @@ const toBatchInfo = (
     totalUnits: sum(memberships.map((m) => m.units)),
     totalCollected,
     totalWithdrawn,
-    cash: money(totalCollected - totalWithdrawn),
+    cash: money(totalCollected - totalWithdrawn + sum(trades.map(cashEffect))),
   };
 };
 
@@ -109,15 +113,41 @@ const withPerson = <T extends Entry & Person>(e: T) => ({
   name: e.user?.name ?? "Unknown",
 });
 
+type StoredTrade = TradeRow & { _id: Types.ObjectId; lot?: Types.ObjectId | null; date: Date; note?: string | null };
+
+const toTradeLike = (t: StoredTrade) => ({
+  id: String(t._id),
+  type: t.type,
+  stock: t.stock,
+  quantity: t.quantity,
+  price: t.price,
+  chargeType: t.chargeType ?? "percent",
+  chargeValue: t.chargeValue ?? 0,
+  lot: t.lot ? String(t.lot) : null,
+  note: t.note ?? "",
+  date: date(t.date),
+});
+
+/** Lots built from a batch's trades, with the totals the pages show. */
+function tradeSummary(trades: StoredTrade[]) {
+  const { lots } = buildLots(trades.map(toTradeLike));
+  return {
+    invested: money(sum(lots.map((l) => l.invested))),
+    realized: money(sum(lots.map((l) => l.realized))),
+    lots: lots.sort((a, b) => b.date.localeCompare(a.date)), // newest first
+  };
+}
+
 /** Admin: the whole batch with every member, deposit and withdrawal. */
 export const getBatch = cache(async (batchId: string) => {
   const batch = await findBatch(batchId);
   if (!batch) return null;
 
-  const [memberships, contributions, withdrawals] = await Promise.all([
+  const [memberships, contributions, withdrawals, trades] = await Promise.all([
     BatchMember.find({ batch: batchId }).populate<Person>("user", "name").lean(),
     Contribution.find({ batch: batchId }).sort(newestFirst).populate<Person>("user", "name").lean(),
     Withdrawal.find({ batch: batchId }).sort(newestFirst).populate<Person>("user", "name").lean(),
+    Trade.find({ batch: batchId }).sort({ date: 1, createdAt: 1 }).lean(),
   ]);
 
   const deposits = contributions.map(withPerson);
@@ -142,7 +172,8 @@ export const getBatch = cache(async (batchId: string) => {
 
   const isFund = batch.unitAmount != null;
   return {
-    ...toBatchInfo(batch, memberships, contributions, withdrawals),
+    ...toBatchInfo(batch, memberships, contributions, withdrawals, trades),
+    ...tradeSummary(trades),
     totalToPay: isFund ? sum(members.map((m) => m.toPay ?? 0)) : null,
     totalDue: isFund ? sum(members.map((m) => m.due ?? 0)) : null,
     members,
@@ -156,10 +187,11 @@ export async function getMemberBatch(batchId: string, userId: string) {
   const batch = await findBatch(batchId);
   if (!batch) return null;
 
-  const [memberships, contributions, withdrawals] = await Promise.all([
+  const [memberships, contributions, withdrawals, trades] = await Promise.all([
     BatchMember.find({ batch: batchId }).lean(),
     Contribution.find({ batch: batchId }).sort(newestFirst).lean(),
     Withdrawal.find({ batch: batchId }).sort(newestFirst).lean(),
+    Trade.find({ batch: batchId }).lean(),
   ]);
   const membership = memberships.find((m) => String(m.user) === userId);
   if (!membership) return null;
@@ -171,7 +203,7 @@ export async function getMemberBatch(batchId: string, userId: string) {
   const withdrawn = sum(payouts.map((w) => w.amount));
 
   return {
-    ...toBatchInfo(batch, memberships, contributions, withdrawals),
+    ...toBatchInfo(batch, memberships, contributions, withdrawals, trades),
     units: membership.units,
     contributed,
     withdrawn,
@@ -181,15 +213,16 @@ export async function getMemberBatch(batchId: string, userId: string) {
   };
 }
 
-/** Money in the batch's hands: all deposits minus all withdrawals. */
+/** Money in the batch's hands: deposits minus withdrawals, minus what buys spent, plus what sells brought in. */
 export async function cashBalance(batchId: string) {
   const match = { $match: { batch: new Types.ObjectId(batchId) } };
   const group = { $group: { _id: null, total: { $sum: "$amount" } } };
-  const [deposited, withdrawn] = await Promise.all([
+  const [deposited, withdrawn, trades] = await Promise.all([
     Contribution.aggregate<{ total: number }>([match, group]),
     Withdrawal.aggregate<{ total: number }>([match, group]),
+    Trade.find({ batch: batchId }).lean(),
   ]);
-  return money((deposited[0]?.total ?? 0) - (withdrawn[0]?.total ?? 0));
+  return money((deposited[0]?.total ?? 0) - (withdrawn[0]?.total ?? 0) + sum(trades.map(cashEffect)));
 }
 
 /** Active members who can still be added to the batch. */

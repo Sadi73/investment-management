@@ -1,23 +1,27 @@
 "use server";
 
-import { isValidObjectId, type Types } from "mongoose";
+import { isValidObjectId, Types } from "mongoose";
 import { revalidatePath } from "next/cache";
 import { cashBalance } from "@/lib/batches";
 import { connectDB } from "@/lib/db";
 import { Batch } from "@/lib/models/batch";
 import { BatchMember } from "@/lib/models/batch-member";
 import { Contribution } from "@/lib/models/contribution";
+import { Trade } from "@/lib/models/trade";
 import { User } from "@/lib/models/user";
 import { Withdrawal } from "@/lib/models/withdrawal";
 import { requireAdmin } from "@/lib/session";
+import { buildLots, cashEffect, round, type TradeLike } from "@/lib/trades";
 import { formatMoney } from "@/lib/utils";
 import {
   batchMemberSchema,
   batchSchema,
   contributionSchema,
+  tradeSchema,
   type BatchInput,
   type BatchMemberInput,
   type ContributionInput,
+  type TradeInput,
   type WithdrawalInput,
 } from "@/lib/validations/batch";
 
@@ -25,6 +29,9 @@ type Result = { error: string } | { ok: true };
 
 const toDate = (value: string) => new Date(`${value}T00:00:00.000Z`);
 const toCents = (amount: number) => Math.round(amount * 100);
+/** A percentage keeps up to 4 decimals, a fixed amount 2. */
+const commission = (type: "percent" | "fixed", value: number) =>
+  type === "percent" ? Math.round(value * 10_000) / 10_000 : Math.round(value * 100) / 100;
 
 export async function createBatch(input: BatchInput): Promise<{ error: string } | { id: string }> {
   const admin = await requireAdmin();
@@ -239,4 +246,95 @@ export async function deleteWithdrawal(batchId: string, withdrawalId: string) {
     await BatchMember.updateOne({ batch: batchId, user: removed.user }, { $inc: { units: removed.units } });
   }
   refresh();
+}
+
+type StoredTrade = { _id: Types.ObjectId; type: "buy" | "sell"; stock: string; quantity: number; price: number; chargeType: "percent" | "fixed"; chargeValue: number; lot?: Types.ObjectId | null; date: Date };
+const asLike = (t: StoredTrade): TradeLike => ({
+  id: String(t._id),
+  type: t.type,
+  stock: t.stock,
+  quantity: t.quantity,
+  price: t.price,
+  chargeType: t.chargeType ?? "percent",
+  chargeValue: t.chargeValue ?? 0,
+  lot: t.lot ? String(t.lot) : null,
+  date: t.date.toISOString().slice(0, 10),
+});
+
+/** Buy: the batch must have the cash. Sell: names the buy it sells from, which must still hold that many shares. */
+export async function recordTrade(batchId: string, input: TradeInput): Promise<Result> {
+  const admin = await requireAdmin();
+  const parsed = tradeSchema.safeParse(input);
+  if (!isValidObjectId(batchId) || !parsed.success) {
+    return { error: parsed.success ? "Invalid request" : parsed.error.issues[0].message };
+  }
+  const { type, quantity, price, chargeType, chargeValue, date, note, lotId } = parsed.data;
+  let stock = parsed.data.stock;
+
+  await connectDB();
+  const batch = await Batch.findById(batchId).lean();
+  if (!batch) return { error: "Batch not found" };
+  if (batch.status === "closed") return { error: "This batch is closed" };
+
+  let lot: Types.ObjectId | null = null;
+  if (type === "sell") {
+    if (!lotId || !isValidObjectId(lotId)) return { error: "Choose what to sell" };
+    const buy = await Trade.findOne({ _id: lotId, batch: batchId, type: "buy" }).lean();
+    if (!buy) return { error: "That purchase was not found" };
+    lot = buy._id;
+    stock = buy.stock;
+  }
+
+  const trade = { _id: new Types.ObjectId(), type, stock, quantity, price: round(price), chargeType, chargeValue: commission(chargeType, chargeValue), lot, date: toDate(date) };
+
+  const existing = await Trade.find({ batch: batchId }).lean();
+  const { error } = buildLots([...existing, trade].map(asLike));
+  if (error) return { error };
+
+  if (type === "buy") {
+    const cash = await cashBalance(batchId);
+    if (-cashEffect(trade) > cash) return { error: `This buy needs ${formatMoney(-cashEffect(trade))} but the batch has only ${formatMoney(cash)}` };
+  }
+
+  await Trade.create({ ...trade, batch: batchId, note: note ?? "", recordedBy: admin.id });
+  refresh();
+  return { ok: true };
+}
+
+/**
+ * Correct a purchase (name, quantity, price, commission, date, note). Sells keep pointing at it,
+ * so the new numbers must still allow every sell and leave the batch with cash.
+ */
+export async function updateTrade(batchId: string, tradeId: string, input: TradeInput): Promise<Result> {
+  await requireAdmin();
+  const parsed = tradeSchema.safeParse({ ...input, type: "buy" });
+  if (!isValidObjectId(batchId) || !isValidObjectId(tradeId) || !parsed.success) {
+    return { error: parsed.success ? "Invalid request" : parsed.error.issues[0].message };
+  }
+  const { stock, quantity, price, chargeType, chargeValue, date, note } = parsed.data;
+
+  await connectDB();
+  const batch = await Batch.findById(batchId).lean();
+  if (!batch || batch.status === "closed") return { error: "Batch not found or closed" };
+
+  const all = await Trade.find({ batch: batchId }).lean();
+  const target = all.find((t) => String(t._id) === tradeId && t.type === "buy");
+  if (!target) return { error: "That purchase was not found" };
+
+  const next = { ...target, stock, quantity, price: round(price), chargeType, chargeValue: commission(chargeType, chargeValue), date: toDate(date) };
+  const sells = all.filter((t) => t.type === "sell" && String(t.lot) === tradeId);
+  const renamed = all.map((t) => (t === target ? next : sells.includes(t) ? { ...t, stock } : t));
+
+  const { error } = buildLots(renamed.map(asLike));
+  if (error) return { error };
+
+  const cash = await cashBalance(batchId);
+  if (cash - cashEffect(target) + cashEffect(next) < 0) {
+    return { error: `The batch does not have enough cash for this change (cash now ${formatMoney(cash)})` };
+  }
+
+  await Trade.updateOne({ _id: tradeId }, { stock, quantity, price: next.price, chargeType: next.chargeType, chargeValue: next.chargeValue, date: next.date, note: note ?? "" });
+  if (sells.length) await Trade.updateMany({ batch: batchId, lot: tradeId }, { stock });
+  refresh();
+  return { ok: true };
 }

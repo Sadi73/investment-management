@@ -42,3 +42,34 @@ export type ContributionInput = z.infer<typeof contributionSchema>;
 // A withdrawal has the same fields as a deposit: member, amount, date, note.
 export const withdrawalSchema = contributionSchema;
 export type WithdrawalInput = ContributionInput;
+
+export const tradeSchema = z.object({
+  type: z.enum(["buy", "sell"]),
+  stock: z.string().trim().max(50, "Stock name is too long"),
+  lotId: z.string().optional(), // sell: which buy to sell from
+  quantity: z
+    .number({ error: "Enter the quantity" })
+    .int("Quantity must be a whole number")
+    .min(1, "Quantity must be at least 1")
+    .max(100_000_000, "That quantity is too large"),
+  price: money("a price"),
+  chargeType: z.enum(["percent", "fixed"]),
+  chargeValue: z
+    .number({ error: "Enter the commission, or 0" })
+    .min(0, "Commission cannot be negative")
+    .max(1_000_000_000, "That amount is too large")
+    .refine((n) => Math.abs(Math.round(n * 10_000) - n * 10_000) < 1e-6, "Use at most 4 decimals"),
+  date: dateString,
+  note: z.string().trim().max(200, "Note is too long").optional(),
+}).superRefine((value, ctx) => {
+  if (value.type === "buy" && !value.stock) ctx.addIssue({ code: "custom", path: ["stock"], message: "Enter the stock name" });
+  if (value.chargeType === "percent" && value.chargeValue > 100) {
+    ctx.addIssue({ code: "custom", path: ["chargeValue"], message: "Commission cannot be more than 100%" });
+  }
+  if (value.chargeType === "fixed" && Math.abs(Math.round(value.chargeValue * 100) - value.chargeValue * 100) > 1e-6) {
+    ctx.addIssue({ code: "custom", path: ["chargeValue"], message: "Use at most 2 decimals for a fixed amount" });
+  }
+  if (value.type === "sell" && !value.lotId) ctx.addIssue({ code: "custom", path: ["lotId"], message: "Choose what to sell" });
+});
+
+export type TradeInput = z.infer<typeof tradeSchema>;
