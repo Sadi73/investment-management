@@ -3,8 +3,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { BatchSummary } from "@/lib/batches";
 import { formatMoney } from "@/lib/utils";
 
-/** `basePath` is where a row links to: "/batches" (admin) or "/my-batches" (member). */
-export function BatchTable({ batches, basePath }: { batches: BatchSummary[]; basePath: string }) {
+/**
+ * `basePath` is where a row links to: "/batches" (admin) or "/my-batches" (member).
+ * A row with `mine` (member view) shows the member's own money instead of the batch's members and total.
+ */
+export function BatchTable({ batches, basePath }: { batches: (BatchSummary & { mine?: { contributed: number; balance: number } })[]; basePath: string }) {
+  const isMember = batches.some((b) => b.mine);
   return (
     <div className="rounded-xl border bg-card">
       <Table>
@@ -13,8 +17,9 @@ export function BatchTable({ batches, basePath }: { batches: BatchSummary[]; bas
             <TableHead>Name</TableHead>
             <TableHead>Type</TableHead>
             <TableHead>Started</TableHead>
-            <TableHead>Members</TableHead>
-            <TableHead className="text-right">Collected</TableHead>
+            {!isMember && <TableHead>Members</TableHead>}
+            <TableHead className="text-right">{isMember ? "My contribution" : "Collected"}</TableHead>
+            {isMember && <TableHead className="text-right">My balance</TableHead>}
             <TableHead>Status</TableHead>
           </TableRow>
         </TableHeader>
@@ -26,8 +31,9 @@ export function BatchTable({ batches, basePath }: { batches: BatchSummary[]; bas
               </TableCell>
               <TableCell className="capitalize">{b.type}</TableCell>
               <TableCell>{b.startDate}</TableCell>
-              <TableCell>{b.members}</TableCell>
-              <TableCell className="text-right">{formatMoney(b.collected)}</TableCell>
+              {!isMember && <TableCell>{b.members}</TableCell>}
+              <TableCell className="text-right">{formatMoney(b.mine ? b.mine.contributed : b.collected)}</TableCell>
+              {b.mine && <TableCell className="text-right">{formatMoney(b.mine.balance)}</TableCell>}
               <TableCell className="capitalize">{b.status}</TableCell>
             </TableRow>
           ))}

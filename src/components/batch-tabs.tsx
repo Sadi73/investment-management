@@ -18,7 +18,7 @@ export function BatchTabs({ base, tabs }: { base: string; tabs: Tab[] }) {
   const pathname = usePathname();
 
   return (
-    <nav className="flex gap-1 overflow-x-auto border-b" aria-label="Batch sections">
+    <nav className="flex gap-1 overflow-x-auto overflow-y-hidden border-b" aria-label="Batch sections">
       {tabs.map((tab) => {
         const href = base + tab.href;
         const active = tab.href === "" ? pathname === base : pathname.startsWith(href);

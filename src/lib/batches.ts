@@ -54,7 +54,30 @@ export async function listAllBatches() {
 export async function listMemberBatches(userId: string) {
   await connectDB();
   const memberships = await BatchMember.find({ user: userId }).select("batch").lean();
-  return summarize({ _id: { $in: memberships.map((m) => m.batch) } });
+  const batches = await summarize({ _id: { $in: memberships.map((m) => m.batch) } });
+
+  const filter = { batch: { $in: batches.map((b) => b.id) } };
+  const [contributions, withdrawals, trades] = await Promise.all([
+    Contribution.find({ ...filter, user: userId }).select("batch amount").lean(),
+    Withdrawal.find({ ...filter, user: userId }).select("batch amount").lean(),
+    Trade.find(filter).sort({ date: 1, createdAt: 1 }).lean(),
+  ]);
+  const of = <T extends { batch: Types.ObjectId }>(rows: T[], id: string) => rows.filter((r) => String(r.batch) === id);
+
+  return batches.map((b) => {
+    const contributed = money(sum(of(contributions, b.id).map((c) => c.amount)));
+    const withdrawn = money(sum(of(withdrawals, b.id).map((w) => w.amount)));
+    const profit = profitShare(b.type, tradeSummary(of(trades, b.id)).realized);
+    return { ...b, mine: { contributed, balance: money(contributed + (profit ?? 0) - withdrawn) } };
+  });
+}
+
+/**
+ * The member's part of the realized profit. In an individual batch all of it is theirs.
+ * For a fund the split is not decided yet, so nothing is added (null).
+ */
+function profitShare(batchType: string, realized: number) {
+  return batchType === "individual" ? realized : null;
 }
 
 type BatchDoc = {
@@ -183,7 +206,7 @@ export const getBatch = cache(async (batchId: string) => {
 });
 
 /** Member: batch totals plus their own units, deposits and withdrawals. Null when they are not in the batch. */
-export async function getMemberBatch(batchId: string, userId: string) {
+export const getMemberBatch = cache(async (batchId: string, userId: string) => {
   const batch = await findBatch(batchId);
   if (!batch) return null;
 
@@ -202,16 +225,29 @@ export async function getMemberBatch(batchId: string, userId: string) {
   const contributed = sum(deposits.map((d) => d.amount));
   const withdrawn = sum(payouts.map((w) => w.amount));
 
+  const principal = money(contributed - withdrawn);
+  const toPay = batch.unitAmount ? money(membership.units * batch.unitAmount) : null;
+  const due = toPay === null ? null : Math.max(0, money(toPay - principal));
+  const payment: "paid" | "partial" | "unpaid" | null =
+    toPay === null || membership.units === 0 ? null : due === 0 ? "paid" : principal > 0 ? "partial" : "unpaid";
+  const summary = tradeSummary(trades);
+  const profit = profitShare(batch.type, summary.realized);
+
   return {
     ...toBatchInfo(batch, memberships, contributions, withdrawals, trades),
+    ...summary,
     units: membership.units,
     contributed,
     withdrawn,
-    balance: money(contributed - withdrawn),
+    profit,
+    balance: money(principal + (profit ?? 0)),
+    toPay,
+    due,
+    payment,
     deposits,
     withdrawals: payouts,
   };
-}
+});
 
 /** Money in the batch's hands: deposits minus withdrawals, minus what buys spent, plus what sells brought in. */
 export async function cashBalance(batchId: string) {
