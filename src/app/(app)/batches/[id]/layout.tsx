@@ -1,8 +1,11 @@
 import { notFound } from "next/navigation";
 import { BackLink } from "@/components/back-link";
+import { BatchForm } from "@/components/batch-form";
 import { BatchHeader } from "@/components/batch-header";
+import { Modal } from "@/components/modal";
 import { ADMIN_TABS, BatchTabs } from "@/components/batch-tabs";
 import { Stat } from "@/components/stat";
+import { batchLocks } from "@/lib/batch-rules";
 import { getBatch } from "@/lib/batches";
 import { requireAdmin } from "@/lib/session";
 import { formatMoney } from "@/lib/utils";
@@ -14,10 +17,27 @@ export default async function BatchLayout({ children, params }: { children: Reac
   const batch = await getBatch(id); // cached: the page below reuses this result
   if (!batch) notFound();
 
+  const locks = batchLocks({
+    type: batch.type,
+    memberCount: batch.members.length,
+    moneyDates: [...batch.deposits, ...batch.withdrawals].map((row) => row.date),
+    tradeDates: batch.lots.map((lot) => lot.date),
+  });
+  const values = { name: batch.name, type: batch.type as "individual" | "fund", unitAmount: batch.unitAmount, startDate: batch.startDate };
+
   return (
     <div className="space-y-6">
       <BackLink href="/batches" label="Back to batches" />
-      <BatchHeader batch={batch} />
+      <BatchHeader
+        batch={batch}
+        action={
+          batch.status === "active" && (
+            <Modal title="Edit batch" triggerLabel="Edit batch" icon="edit">
+              <BatchForm edit={{ id, values, locks }} />
+            </Modal>
+          )
+        }
+      />
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {batch.totalToPay !== null && <Stat label="Total to collect" value={formatMoney(batch.totalToPay)} />}

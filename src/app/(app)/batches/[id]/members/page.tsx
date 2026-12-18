@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { AddMemberForm } from "@/components/add-member-form";
 import { Modal } from "@/components/modal";
 import { PaymentBadge } from "@/components/payment-badge";
+import { RemoveMemberButton } from "@/components/remove-member-button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { UnitsDialog } from "@/components/units-dialog";
 import { getBatch, listAddableMembers } from "@/lib/batches";
@@ -39,6 +40,7 @@ export default async function BatchMembersPage({ params }: { params: Promise<{ i
               <TableHead className="text-right">Withdrawn</TableHead>
               {isFund ? <TableHead className="text-right">Due</TableHead> : <TableHead className="text-right">Balance</TableHead>}
               {isFund && <TableHead>Status</TableHead>}
+              {isFund && open && <TableHead className="text-right">Action</TableHead>}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -59,11 +61,17 @@ export default async function BatchMembersPage({ params }: { params: Promise<{ i
                 <TableCell className="text-right">{formatMoney(m.withdrawn)}</TableCell>
                 <TableCell className="text-right">{formatMoney(isFund ? (m.due ?? 0) : m.held)}</TableCell>
                 {isFund && <TableCell><PaymentBadge payment={m.payment} /></TableCell>}
+                {isFund && open && (
+                  <TableCell className="text-right">
+                    {/* Only someone who has not paid anything can be removed. */}
+                    {m.contributed === 0 && m.withdrawn === 0 && <RemoveMemberButton batchId={id} userId={m.userId} name={m.name} />}
+                  </TableCell>
+                )}
               </TableRow>
             ))}
             {batch.members.length === 0 && (
               <TableRow>
-                <TableCell colSpan={7} className="py-6 text-center text-muted-foreground">No members yet.</TableCell>
+                <TableCell colSpan={8} className="py-6 text-center text-muted-foreground">No members yet.</TableCell>
               </TableRow>
             )}
           </TableBody>

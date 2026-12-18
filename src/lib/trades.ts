@@ -23,14 +23,14 @@ export const round = (value: number) => Math.round(value * 100) / 100;
 type Priced = Pick<TradeLike, "quantity" | "price" | "chargeType" | "chargeValue">;
 
 /** The commission in taka: a fixed amount, or a percentage of the trade value (price × quantity). */
-export const chargeAmount = (t: Priced) =>
+const chargeAmount = (t: Priced) =>
   round(t.chargeType === "fixed" ? t.chargeValue : (t.quantity * t.price * t.chargeValue) / 100);
 
 /** Effect of one trade on the batch's cash: a buy spends price × quantity + charge, a sell receives it minus the charge. */
 export const cashEffect = (t: Priced & Pick<TradeLike, "type">) =>
   round(t.type === "buy" ? -(t.quantity * t.price + chargeAmount(t)) : t.quantity * t.price - chargeAmount(t));
 
-export type Sale = {
+type Sale = {
   id: string;
   date: string;
   quantity: number;
@@ -39,6 +39,7 @@ export type Sale = {
   chargeValue: number;
   charge: number;
   total: number;
+  note: string;
   /** Profit or loss of this sell: what it brought in minus the cost of the shares sold. */
   realized: number;
 };
@@ -63,8 +64,6 @@ export type Lot = {
   sales: Sale[];
   /** Profit or loss of the shares already sold. */
   realized: number;
-  /** realized as a percentage of the cost of the shares sold, or null before any sale. */
-  realizedPercent: number | null;
 };
 
 /**
@@ -95,7 +94,6 @@ export function buildLots(trades: TradeLike[]) {
         invested: 0,
         sales: [],
         realized: 0,
-        realizedPercent: null,
       });
       continue;
     }
@@ -112,17 +110,14 @@ export function buildLots(trades: TradeLike[]) {
     lot.remaining -= t.quantity;
     const total = round(t.quantity * t.price - chargeAmount(t));
     const costOfSold = (lot.cost * t.quantity) / lot.quantity; // the buy charge is shared out by quantity
-    lot.sales.push({ id: t.id, date: t.date, quantity: t.quantity, price: t.price, chargeType: t.chargeType, chargeValue: t.chargeValue, charge: chargeAmount(t), total, realized: round(total - costOfSold) });
+    lot.sales.push({ id: t.id, date: t.date, quantity: t.quantity, price: t.price, chargeType: t.chargeType, chargeValue: t.chargeValue, charge: chargeAmount(t), total, note: t.note ?? "", realized: round(total - costOfSold) });
   }
 
   const result = [...lots.values()].map((lot) => {
-    const costOfSold = (lot.cost * lot.sold) / lot.quantity;
-    const realized = round(lot.sales.reduce((sum, s) => sum + s.realized, 0));
     return {
       ...lot,
       invested: round((lot.cost * lot.remaining) / lot.quantity),
-      realized,
-      realizedPercent: lot.sold > 0 && costOfSold > 0 ? round((realized / costOfSold) * 100) : null,
+      realized: round(lot.sales.reduce((sum, s) => sum + s.realized, 0)),
     };
   });
 

@@ -3,7 +3,6 @@ import { Modal } from "@/components/modal";
 import { MoneyEntryForm } from "@/components/money-entry-form";
 import { TransactionTable } from "@/components/transaction-table";
 import { getBatch } from "@/lib/batches";
-import { deleteContribution, deleteWithdrawal } from "@/actions/batches";
 
 export default async function BatchTransactionsPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -26,7 +25,6 @@ export default async function BatchTransactionsPage({ params }: { params: Promis
             </Modal>
           )
         }
-        remove={open ? deleteContribution.bind(null, id) : undefined}
       />
       <TransactionTable
         title={`Withdrawals (${batch.withdrawals.length})`}
@@ -39,7 +37,6 @@ export default async function BatchTransactionsPage({ params }: { params: Promis
             </Modal>
           )
         }
-        remove={open ? deleteWithdrawal.bind(null, id) : undefined}
       />
     </div>
   );

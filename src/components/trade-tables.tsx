@@ -79,7 +79,7 @@ export function TradeHistory({ lots }: { lots: Lot[] }) {
   const rows = [...lots]
     .sort((x, y) => x.date.localeCompare(y.date) || x.id.localeCompare(y.id))
     .flatMap((l) => [
-      { id: l.id, stock: l.stock, date: l.date, detail: `Buy · ${l.quantity} sh × ${formatMoney(l.price)}${charge(l.chargeType, l.chargeValue, l.charge)}`, buy: l.cost, sell: null, profit: null },
+      { id: l.id, stock: l.stock, date: l.date, detail: `Buy · ${l.quantity} sh × ${formatMoney(l.price)}${charge(l.chargeType, l.chargeValue, l.charge)}`, buy: l.cost, sell: null, profit: null, note: l.note },
       ...l.sales.map((sale) => ({
         id: sale.id,
         stock: l.stock,
@@ -88,6 +88,7 @@ export function TradeHistory({ lots }: { lots: Lot[] }) {
         buy: null,
         sell: sale.total,
         profit: sale.realized,
+        note: sale.note,
       })),
     ]);
 
@@ -111,6 +112,7 @@ export function TradeHistory({ lots }: { lots: Lot[] }) {
                 <TableCell>
                   <p className="font-medium">{row.stock}</p>
                   <p className="text-xs text-muted-foreground">{row.detail}</p>
+                  {row.note && <p className="text-xs text-muted-foreground italic">Note: {row.note}</p>}
                 </TableCell>
                 <TableCell>{row.date}</TableCell>
                 <TableCell className="text-right">{row.buy !== null && formatMoney(row.buy)}</TableCell>

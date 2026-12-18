@@ -20,11 +20,17 @@ export const batchSchema = z
   .superRefine((value, ctx) => {
     if (value.type === "fund" && !(value.unitAmount && value.unitAmount > 0)) {
       ctx.addIssue({ code: "custom", path: ["unitAmount"], message: "Enter the amount of one unit" });
+    } else if (value.type === "fund") {
+      // Deposits are matched to whole units in cents, so a unit below 1 taka or with 3 decimals would break that.
+      const unit = value.unitAmount as number;
+      if (unit < 1 || unit > 1_000_000_000 || Math.abs(Math.round(unit * 100) - unit * 100) > 1e-6) {
+        ctx.addIssue({ code: "custom", path: ["unitAmount"], message: "Use an amount of at least 1, with at most 2 decimals" });
+      }
     }
   });
 
 export const batchMemberSchema = z.object({
-  userId: z.string().min(1, "Choose a member"),
+  userIds: z.array(z.string().min(1, "Choose a member")).min(1, "Choose a member").max(500),
   units: z.number({ error: "Enter units" }).int("Units must be a whole number").min(1, "At least 1 unit").max(1000),
 });
 
@@ -40,7 +46,6 @@ export type BatchMemberInput = z.infer<typeof batchMemberSchema>;
 export type ContributionInput = z.infer<typeof contributionSchema>;
 
 // A withdrawal has the same fields as a deposit: member, amount, date, note.
-export const withdrawalSchema = contributionSchema;
 export type WithdrawalInput = ContributionInput;
 
 export const tradeSchema = z.object({

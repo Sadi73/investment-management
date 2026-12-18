@@ -5,18 +5,27 @@ import { Loader2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useTransition } from "react";
 import { useForm, useWatch } from "react-hook-form";
+import { useCloseModal } from "@/components/modal";
 import { SelectField } from "@/components/select-field";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { batchSchema, type BatchInput } from "@/lib/validations/batch";
-import { createBatch } from "@/actions/batches";
+import { createBatch, updateBatch } from "@/actions/batches";
+import type { BatchLocks } from "@/lib/batch-rules";
 
 const inputClass = "h-10 bg-card px-3 shadow-xs";
 const today = () => new Date().toISOString().slice(0, 10);
 
-export function BatchForm() {
+type Props = {
+  /** Edit this batch instead of creating a new one. */
+  edit?: { id: string; values: BatchInput; locks: BatchLocks };
+};
+
+export function BatchForm({ edit }: Props) {
   const router = useRouter();
+  const closeModal = useCloseModal();
+  const locks = edit?.locks;
   const [isPending, startTransition] = useTransition();
   const {
     register,
@@ -26,12 +35,17 @@ export function BatchForm() {
     formState: { errors },
   } = useForm<BatchInput>({
     resolver: zodResolver(batchSchema),
-    defaultValues: { name: "", type: "individual", unitAmount: null, startDate: today() },
+    defaultValues: edit?.values ?? { name: "", type: "individual", unitAmount: null, startDate: today() },
   });
   const isFund = useWatch({ control, name: "type" }) === "fund";
 
   const onSubmit = handleSubmit((values) => {
     startTransition(async () => {
+      if (edit) {
+        const updated = await updateBatch(edit.id, values);
+        if ("error" in updated) return setError("root", { message: updated.error });
+        return closeModal();
+      }
       const result = await createBatch(values);
       if ("error" in result) return setError("root", { message: result.error });
       router.push(`/batches/${result.id}`);
@@ -48,10 +62,11 @@ export function BatchForm() {
 
       <div className="space-y-1.5">
         <Label htmlFor="type">Type</Label>
-        <SelectField id="type" {...register("type")}>
+        <SelectField id="type" {...register("type")} disabled={!!locks?.type}>
           <option value="individual">Individual (one person, deposits any time)</option>
           <option value="fund">Fund (several members, monthly units)</option>
         </SelectField>
+        {locks?.type && <p className="text-xs text-muted-foreground">{locks.type}</p>}
       </div>
 
       {isFund && (
@@ -66,21 +81,23 @@ export function BatchForm() {
             className={inputClass}
             aria-invalid={!!errors.unitAmount}
             {...register("unitAmount", { setValueAs: (v) => (v === "" || v == null ? null : Number(v)) })}
+            disabled={!!locks?.unitAmount}
           />
+          {locks?.unitAmount && <p className="text-xs text-muted-foreground">{locks.unitAmount}</p>}
           {errors.unitAmount && <p className="text-xs font-medium text-destructive">{errors.unitAmount.message}</p>}
         </div>
       )}
 
       <div className="space-y-1.5">
         <Label htmlFor="startDate">Start date</Label>
-        <Input id="startDate" type="date" className={inputClass} aria-invalid={!!errors.startDate} {...register("startDate")} />
+        <Input id="startDate" type="date" max={locks?.latestStart ?? undefined} className={inputClass} aria-invalid={!!errors.startDate} {...register("startDate")} />
         {errors.startDate && <p className="text-xs font-medium text-destructive">{errors.startDate.message}</p>}
       </div>
 
       {errors.root && <p role="alert" className="text-sm font-medium text-destructive">{errors.root.message}</p>}
       <Button type="submit" disabled={isPending} className="h-10 cursor-pointer px-4">
         {isPending && <Loader2 className="animate-spin" />}
-        Create batch
+        {edit ? "Save changes" : "Create batch"}
       </Button>
     </form>
   );

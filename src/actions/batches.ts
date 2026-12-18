@@ -2,6 +2,7 @@
 
 import { isValidObjectId, Types } from "mongoose";
 import { revalidatePath } from "next/cache";
+import { batchLocks } from "@/lib/batch-rules";
 import { cashBalance } from "@/lib/batches";
 import { connectDB } from "@/lib/db";
 import { Batch } from "@/lib/models/batch";
@@ -51,28 +52,97 @@ export async function createBatch(input: BatchInput): Promise<{ error: string } 
   return { id: String(batch._id) };
 }
 
-export async function addBatchMember(batchId: string, input: BatchMemberInput): Promise<Result> {
+/** Change a batch's details. What has money or trades behind it stays as it is (see batchLocks). */
+export async function updateBatch(batchId: string, input: BatchInput): Promise<Result> {
   await requireAdmin();
-  const parsed = batchMemberSchema.safeParse(input);
-  if (!isValidObjectId(batchId) || !parsed.success || !isValidObjectId(parsed.data.userId)) {
+  const parsed = batchSchema.safeParse(input);
+  if (!isValidObjectId(batchId) || !parsed.success) {
     return { error: parsed.success ? "Invalid request" : parsed.error.issues[0].message };
   }
-  const { userId, units } = parsed.data;
+  const { name, type, startDate } = parsed.data;
+  const unitAmount = type === "fund" ? parsed.data.unitAmount : null;
 
   await connectDB();
   const batch = await Batch.findById(batchId).lean();
   if (!batch) return { error: "Batch not found" };
   if (batch.status === "closed") return { error: "This batch is closed" };
-  if (!(await User.exists({ _id: userId, role: "member" }))) return { error: "Member not found" };
+
+  const filter = { batch: batchId };
+  const [memberCount, deposits, payouts, trades] = await Promise.all([
+    BatchMember.countDocuments(filter),
+    Contribution.find(filter).select("date").lean(),
+    Withdrawal.find(filter).select("date").lean(),
+    Trade.find(filter).select("date").lean(),
+  ]);
+  const day = (row: { date: Date }) => row.date.toISOString().slice(0, 10);
+  const locks = batchLocks({ type: batch.type, memberCount, moneyDates: [...deposits, ...payouts].map(day), tradeDates: trades.map(day) });
+
+  if (type !== batch.type && locks.type) return { error: locks.type };
+  if (type === batch.type && unitAmount !== (batch.unitAmount ?? null) && locks.unitAmount) return { error: locks.unitAmount };
+  // Only when the date is being changed: an older record must not block editing the name.
+  if (locks.latestStart && startDate !== day({ date: batch.startDate }) && startDate > locks.latestStart) {
+    return { error: `The start date cannot be after the first record of this batch (${locks.latestStart})` };
+  }
+
+  await Batch.updateOne({ _id: batchId }, { name, type, unitAmount, startDate: toDate(startDate) });
+  // An individual batch always has exactly 1 unit.
+  if (type === "individual") await BatchMember.updateMany(filter, { units: 1 });
+  refresh();
+  return { ok: true };
+}
+
+/** Adds one or more members, each with the same number of units. Nothing is added if any of them is invalid. */
+export async function addBatchMember(batchId: string, input: BatchMemberInput): Promise<Result> {
+  await requireAdmin();
+  const parsed = batchMemberSchema.safeParse(input);
+  if (!parsed.success) return { error: parsed.error.issues[0].message };
+  const { units } = parsed.data;
+  const userIds = [...new Set(parsed.data.userIds)];
+  if (!isValidObjectId(batchId) || !userIds.every((id) => isValidObjectId(id))) return { error: "Invalid request" };
+
+  await connectDB();
+  const batch = await Batch.findById(batchId).lean();
+  if (!batch) return { error: "Batch not found" };
+  if (batch.status === "closed") return { error: "This batch is closed" };
+  if ((await User.countDocuments({ _id: { $in: userIds }, role: "member" })) !== userIds.length) {
+    return { error: "Member not found" };
+  }
 
   if (batch.type === "individual") {
     if (units !== 1) return { error: "An individual batch has exactly 1 unit" };
-    if (await BatchMember.exists({ batch: batchId })) return { error: "An individual batch has only one member" };
+    if (userIds.length > 1 || (await BatchMember.exists({ batch: batchId }))) {
+      return { error: "An individual batch has only one member" };
+    }
   }
-  if (await BatchMember.exists({ batch: batchId, user: userId })) return { error: "This member is already in the batch" };
+  if (await BatchMember.exists({ batch: batchId, user: { $in: userIds } })) {
+    return { error: "Some of these members are already in the batch" };
+  }
 
-  await BatchMember.create({ batch: batchId, user: userId, units });
+  await BatchMember.insertMany(userIds.map((user) => ({ batch: batchId, user, units })));
   revalidatePath("/batches/[id]", "layout");
+  revalidatePath("/batches");
+  return { ok: true };
+}
+
+/** Fund batch: a member can be removed only while they have no deposit or withdrawal, so no money history is lost. */
+export async function removeBatchMember(batchId: string, userId: string): Promise<Result> {
+  await requireAdmin();
+  if (!isValidObjectId(batchId) || !isValidObjectId(userId)) return { error: "Invalid request" };
+
+  await connectDB();
+  const batch = await Batch.findById(batchId).lean();
+  if (!batch || batch.status === "closed") return { error: "Batch not found or closed" };
+  if (batch.type !== "fund") return { error: "Members can only be removed from a fund batch" };
+
+  const filter = { batch: batchId, user: userId };
+  if ((await Contribution.exists(filter)) || (await Withdrawal.exists(filter))) {
+    return { error: "This member has payments in this batch, so they cannot be removed" };
+  }
+
+  const result = await BatchMember.deleteOne(filter);
+  if (result.deletedCount === 0) return { error: "That person is not in this batch" };
+  revalidatePath("/batches/[id]", "layout");
+  revalidatePath("/batches");
   return { ok: true };
 }
 
@@ -181,17 +251,6 @@ export async function recordContribution(batchId: string, input: ContributionInp
   return { ok: true };
 }
 
-export async function deleteContribution(batchId: string, contributionId: string) {
-  await requireAdmin();
-  if (!isValidObjectId(batchId) || !isValidObjectId(contributionId)) return;
-  await connectDB();
-  const batch = await Batch.findById(batchId).lean();
-  if (!batch || batch.status === "closed") return;
-
-  await Contribution.deleteOne({ _id: contributionId, batch: batchId });
-  refresh();
-}
-
 /**
  * Individual batch: any amount. Fund batch: whole units only, and the same number of units
  * is taken away from the member. Profit is paid out when the batch is closed, not here.
@@ -231,21 +290,6 @@ export async function recordWithdrawal(batchId: string, input: WithdrawalInput):
   }
   refresh();
   return { ok: true };
-}
-
-/** Deleting a withdrawal gives back the units it took. */
-export async function deleteWithdrawal(batchId: string, withdrawalId: string) {
-  await requireAdmin();
-  if (!isValidObjectId(batchId) || !isValidObjectId(withdrawalId)) return;
-  await connectDB();
-  const batch = await Batch.findById(batchId).lean();
-  if (!batch || batch.status === "closed") return;
-
-  const removed = await Withdrawal.findOneAndDelete({ _id: withdrawalId, batch: batchId }).lean();
-  if (removed?.units) {
-    await BatchMember.updateOne({ batch: batchId, user: removed.user }, { $inc: { units: removed.units } });
-  }
-  refresh();
 }
 
 type StoredTrade = { _id: Types.ObjectId; type: "buy" | "sell"; stock: string; quantity: number; price: number; chargeType: "percent" | "fixed"; chargeValue: number; lot?: Types.ObjectId | null; date: Date };
